@@ -1,0 +1,6 @@
+{
+  "name": "Premium Climate Card",
+  "render_readme": true,
+  "filename": "custom-climate-sensor-card.js",
+  "iot_class": "Local Push"
+}
