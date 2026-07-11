@@ -111,9 +111,7 @@ class CustomClimateSensorCard extends LitElement {
   }
 
   static getStubConfig() {
-    return {
-      name: "ROOM",
-    };
+    return {};
   }
 
   setConfig(config) {
