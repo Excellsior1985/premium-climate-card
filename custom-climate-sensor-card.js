@@ -5,7 +5,7 @@ import {
 } from "https://unpkg.com/lit-element@2.4.0/lit-element.js?module";
 
 // ==========================================
-// THE EDITOR (For the Home Assistant UI)
+// THE EDITOR
 // ==========================================
 class CustomClimateSensorCardEditor extends LitElement {
   static get properties() {
@@ -60,7 +60,7 @@ class CustomClimateSensorCardEditor extends LitElement {
         ></ha-entity-picker>
 
         <h3>Mode: Sensor Display (Read-only)</h3>
-        <p style="font-size: 12px; color: var(--secondary-text-color);">If you select a Climate entity above, these sensors are optional (fallback).</p>
+        <p style="font-size: 12px; color: var(--secondary-text-color);">If you select a Climate entity above, these sensors are optional.</p>
         <ha-entity-picker
           .hass=${this.hass}
           .value=${this._config.temp_entity}
@@ -103,6 +103,8 @@ class CustomClimateSensorCard extends LitElement {
     return {
       hass: {},
       config: {},
+      _historyTemp: { state: true },
+      _historyHum: { state: true },
     };
   }
 
@@ -120,6 +122,51 @@ class CustomClimateSensorCard extends LitElement {
 
   getCardSize() {
     return 4;
+  }
+
+  updated(changedProps) {
+    super.updated(changedProps);
+    if (changedProps.has('config') || (changedProps.has('hass') && !this._historyTemp && !this._historyHum)) {
+      this._fetchHistory();
+    }
+  }
+
+  async _fetchHistory() {
+    if (!this.hass) return;
+
+    let entities = [];
+    if (this.config.temp_entity) entities.push(this.config.temp_entity);
+    if (this.config.hum_entity) entities.push(this.config.hum_entity);
+
+    if (entities.length === 0) return;
+
+    // Cache to prevent spamming
+    const now = new Date().getTime();
+    if (this._lastFetch && now - this._lastFetch < 60000) return;
+    this._lastFetch = now;
+
+    const end = new Date();
+    const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+
+    const url = `history/period/${start.toISOString()}?filter_entity_id=${entities.join(',')}&end_time=${end.toISOString()}&minimal_response=true`;
+
+    try {
+      const response = await this.hass.callApi('GET', url);
+      response.forEach(historyArray => {
+        if (historyArray.length > 0) {
+          const entityId = historyArray[0].entity_id;
+          if (entityId === this.config.temp_entity) {
+            this._historyTemp = historyArray;
+          }
+          if (entityId === this.config.hum_entity) {
+            this._historyHum = historyArray;
+          }
+        }
+      });
+      this.requestUpdate();
+    } catch (e) {
+      console.warn("Failed to fetch history", e);
+    }
   }
 
   _fireEvent(entity) {
@@ -145,6 +192,81 @@ class CustomClimateSensorCard extends LitElement {
       entity_id: this.config.climate_entity,
       temperature: newTemp
     });
+  }
+
+  _renderSparkline(historyData, colorMain) {
+    const gradId = "grad" + colorMain.replace('#', '');
+    
+    if (!historyData || historyData.length < 2) {
+      return html`
+        <svg viewBox="0 0 100 30" class="mini-graph">
+          <line x1="0" y1="25" x2="100" y2="25" stroke="${colorMain}" stroke-width="1.5" stroke-dasharray="2 2" opacity="0.3" />
+        </svg>
+      `;
+    }
+
+    const width = 100;
+    const height = 30;
+    const padding = 2;
+
+    const pts = historyData
+      .map(d => ({ t: new Date(d.last_changed).getTime(), v: parseFloat(d.state) }))
+      .filter(d => !isNaN(d.v));
+
+    if (pts.length < 2) {
+      return html`
+        <svg viewBox="0 0 100 30" class="mini-graph">
+          <line x1="0" y1="25" x2="100" y2="25" stroke="${colorMain}" stroke-width="1.5" stroke-dasharray="2 2" opacity="0.3" />
+        </svg>
+      `;
+    }
+
+    const minT = pts[0].t;
+    const maxT = pts[pts.length - 1].t || new Date().getTime();
+    const timeSpan = maxT - minT || 1;
+
+    let minV = Math.min(...pts.map(d => d.v));
+    let maxV = Math.max(...pts.map(d => d.v));
+    
+    if (maxV === minV) {
+      maxV += 1;
+      minV -= 1;
+    }
+    const valSpan = maxV - minV;
+
+    let pathD = "M 0 30 "; 
+    let lineD = "";
+
+    pts.forEach((pt, i) => {
+      let x = ((pt.t - minT) / timeSpan) * width;
+      let y = padding + (height - 2*padding) - (((pt.v - minV) / valSpan) * (height - 2*padding));
+      
+      x = Math.max(0, Math.min(width, x));
+      y = Math.max(0, Math.min(height, y));
+
+      if (i === 0) {
+        pathD += `L ${x} ${y} `;
+        lineD += `M ${x} ${y} `;
+      } else {
+        pathD += `L ${x} ${y} `;
+        lineD += `L ${x} ${y} `;
+      }
+    });
+
+    pathD += `L 100 30 Z`;
+
+    return html`
+      <svg viewBox="0 0 100 30" class="mini-graph">
+        <defs>
+          <linearGradient id="${gradId}" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="${colorMain}" stop-opacity="0.4" />
+            <stop offset="100%" stop-color="${colorMain}" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <path d="${pathD}" fill="url(#${gradId})" />
+        <path d="${lineD}" fill="none" stroke="${colorMain}" stroke-width="1.5" stroke-linejoin="round" />
+      </svg>
+    `;
   }
 
   render() {
@@ -182,8 +304,6 @@ class CustomClimateSensorCard extends LitElement {
     // Math for SVG
     const cx = 150;
     const cy = 130;
-    
-    // Outer Arc (Current Temperature)
     const rTemp = 85;
     const pi = Math.PI;
     
@@ -192,10 +312,8 @@ class CustomClimateSensorCard extends LitElement {
     const tempAngle = pi - (tempRatio * pi);
     const dotX = cx + rTemp * Math.cos(tempAngle);
     const dotY = cy - rTemp * Math.sin(tempAngle);
-    
     const tempArcD = `M ${cx - rTemp} ${cy} A ${rTemp} ${rTemp} 0 0 1 ${cx + rTemp} ${cy}`;
     
-    // Inner Arc (Humidity)
     const rHum = 65;
     let innerRatio = humValue ? humValue / 100 : 0;
     innerRatio = Math.max(0, Math.min(1, innerRatio));
@@ -245,32 +363,23 @@ class CustomClimateSensorCard extends LitElement {
                 </filter>
               </defs>
 
-              <!-- Outer Arc Glow Underlay -->
               <path d="${tempArcD}" class="arc-glow" stroke="url(#tempGrad)" filter="url(#glow-strong)" />
-              <!-- Outer Arc Main -->
               <path d="${tempArcD}" class="arc-main" stroke="url(#tempGrad)" />
               
-              <!-- Indicator Dot Glow -->
               <circle cx="${dotX}" cy="${dotY}" r="5" fill="#fff" filter="url(#glow-soft)" />
-              <!-- Indicator Dot -->
               <circle cx="${dotX}" cy="${dotY}" r="3" fill="#fff" />
-              <!-- Indicator Dot Outer Ring -->
               <circle cx="${dotX}" cy="${dotY}" r="6" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2" />
 
-              <!-- Inner Arc Background -->
               <path d="${humArcD}" class="arc-bg" stroke="#2c2c2e" />
-              <!-- Inner Arc Foreground -->
               <path d="${humArcD}" class="arc-fg" stroke="#00bcd4" filter="url(#glow-soft)"
                     stroke-dasharray="${circumHum}" stroke-dashoffset="${circumHum - dashHum}" />
 
-              <!-- Arc Labels -->
               <text x="${cx - rTemp - 15}" y="${cy + 5}" class="svg-label" text-anchor="end">min</text>
               <text x="${cx + rTemp + 15}" y="${cy + 5}" class="svg-label" text-anchor="start">max</text>
               <text x="${cx - rHum + 10}" y="${cy + 20}" class="svg-label" text-anchor="end">0%</text>
               <text x="${cx + rHum - 10}" y="${cy + 20}" class="svg-label" text-anchor="start">100%</text>
             </svg>
 
-            <!-- Center Content Overlay -->
             <div class="center-content">
               <div class="center-temp" @click=${() => this._fireEvent(this.config.climate_entity || this.config.temp_entity)}>${currentTemp.toFixed(1)}<span class="unit">°C</span></div>
               ${humValue !== null ? html`<div class="center-hum" @click=${() => this._fireEvent(this.config.hum_entity)}>${humValue.toFixed(0)}%</div>` : ""}
@@ -293,32 +402,16 @@ class CustomClimateSensorCard extends LitElement {
             ` : html`
               <div class="graph-box" @click=${() => this._fireEvent(this.config.temp_entity)}>
                 <span class="graph-label">24h</span>
-                <svg viewBox="0 0 100 30" class="mini-graph">
-                  <defs>
-                    <linearGradient id="gradOrange" x1="0%" y1="0%" x2="0%" y2="100%">
-                      <stop offset="0%" stop-color="rgba(255,152,0,0.4)" />
-                      <stop offset="100%" stop-color="rgba(255,152,0,0)" />
-                    </linearGradient>
-                  </defs>
-                  <path d="M 0 30 L 0 25 Q 10 20, 20 22 T 40 15 T 60 10 T 80 18 T 100 5 L 100 30 Z" fill="url(#gradOrange)" />
-                  <path d="M 0 25 Q 10 20, 20 22 T 40 15 T 60 10 T 80 18 T 100 5" fill="none" stroke="#FF9800" stroke-width="1.5" />
-                </svg>
+                ${this._renderSparkline(this._historyTemp, "#FF9800")}
               </div>
             `}
             
-            <div class="graph-box" @click=${() => this._fireEvent(this.config.hum_entity || this.config.climate_entity)}>
-              <svg viewBox="0 0 100 30" class="mini-graph right-align">
-                <defs>
-                  <linearGradient id="gradBlue" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stop-color="rgba(33,150,243,0.4)" />
-                    <stop offset="100%" stop-color="rgba(33,150,243,0)" />
-                  </linearGradient>
-                </defs>
-                <path d="M 0 30 L 0 20 Q 15 25, 30 15 T 60 20 T 85 10 T 100 15 L 100 30 Z" fill="url(#gradBlue)" />
-                <path d="M 0 20 Q 15 25, 30 15 T 60 20 T 85 10 T 100 15" fill="none" stroke="#2196F3" stroke-width="1.5" />
-              </svg>
-              <span class="graph-label">${timeStr}</span>
-            </div>
+            ${humValue !== null ? html`
+              <div class="graph-box right-align" @click=${() => this._fireEvent(this.config.hum_entity)}>
+                ${this._renderSparkline(this._historyHum, "#2196F3")}
+                <span class="graph-label">${timeStr}</span>
+              </div>
+            ` : html`<div></div>`}
           </div>
         </div>
       </ha-card>
@@ -473,6 +566,9 @@ class CustomClimateSensorCard extends LitElement {
         cursor: pointer;
         opacity: 0.8;
         transition: opacity 0.2s;
+      }
+      .graph-box.right-align {
+        flex-direction: row-reverse;
       }
       .graph-box:hover {
         opacity: 1;
